@@ -11,6 +11,8 @@ SKILL.md 与语言模块只引用本文件, 不要在多处重复罗列同一件
 - 中文日志编码: 脚本已把输出切到 UTF-8, Windows runner 上是否仍有控制台代码页相关的告警或乱码, 只能在真实 run 上确认.
 - 发布权限: release job 的 `contents: write` 与 `gh` CLI 行为只在真实 tag run 上生效.
 - 首次 tag 发布必须覆盖 release job 本体: tag annotation 字节比较, generated notes 拼接, `SHA256SUMS`, `gh release create`. branch 与 PR 运行碰不到这些步骤.
+- 滚动预发布只在分支 push 上生效, 首次创建与后续更新是两条不同分支: 第一次 push 走 `gh release create --target`, 之后走 `gh release edit`. `--latest=false` 是否真的没抢走仓库的 latest 标记, 旧资产是否被删除, 只在真实 run 上能看到.
+- `commits/<sha>/branches-where-head` 的返回依赖 token 权限与接口行为, 跳过逻辑是否生效只能靠真实 push 观察.
 
 ## 环境漂移
 

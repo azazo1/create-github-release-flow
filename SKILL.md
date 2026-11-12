@@ -1,6 +1,6 @@
 ---
 name: create-github-release-flow
-description: 创建或修改 GitHub Actions CI 和 tag 发布流程. 适用于仓库需要版本校验, 手动发布, release notes, 多平台产物打包或 GitHub Release 自动发布时. 打 tag push 必读.
+description: 创建或修改 GitHub Actions CI 和 tag 发布流程. 适用于仓库需要版本校验, 手动发布, 版本预发布, 分支滚动预发布, release notes, 多平台产物打包或 GitHub Release 自动发布时. 打 tag push 必读.
 ---
 
 # 创建 GitHub Release 流
@@ -14,7 +14,8 @@ description: 创建或修改 GitHub Actions CI 和 tag 发布流程. 适用于�
 ```text
 release preparation -> write VERSION.md -> commit -> annotated tag from VERSION.md -> push
 branch/PR -> build matrix -> validate/package -> upload artifact
-tag -> validate version -> build matrix -> validate/package -> notes/checksums -> create/update release
+branch push -> update rolling prerelease (固定 tag, 每轮只替换说明与产物)
+tag -> validate version -> build matrix -> validate/package -> notes/checksums -> create/update release (版本预发布加 --prerelease)
 manual branch -> build matrix -> validate/package -> upload artifact
 manual tag -> validate version -> build matrix -> validate/package -> notes/checksums -> create/update release
 ```
@@ -29,9 +30,11 @@ manual branch -> test/build
 manual tag -> validate version -> test/build -> notes -> create/update release
 ```
 
-默认让普通 CI, tag 发布和手动触发复用同一套检查. 普通 branch, PR 和未填写 tag 的手动触发不创建 release. Tag push 或显式指定已有 tag 的手动触发执行版本校验和发布. 如果仓库已有独立发布 workflow, 可以保留分离结构, 但不要复制构建逻辑.
+默认让普通 CI, tag 发布和手动触发复用同一套检查. 普通 branch, PR 和未填写 tag 的手动触发不创建正式 release. Tag push 或显式指定已有 tag 的手动触发执行版本校验和发布. 如果仓库已有独立发布 workflow, 可以保留分离结构, 但不要复制构建逻辑.
 
-构建, 校验或 (若有) 产物完整性检查失败时不得创建公开 release.
+预发布分两种, 见第 6 节: 版本号带 SemVer 预发布后缀的 tag 标记 prerelease, 以及分支 push 更新的滚动预发布 release. 前者属于正式发布链路, 后者只为二进制/应用启用.
+
+构建, 校验或 (若有) 产物完整性检查失败时不得创建公开 release, 也不得更新滚动预发布.
 
 ## 工作流程
 
@@ -347,18 +350,52 @@ Release workflow 必须在 checkout 后使用解析得到的 `tag_name` 精确 r
 
 - 使用 `--verify-tag` 确认 tag 已存在.
 - 标题统一为 `PROJECT vVERSION`, 先移除版本中的可选 `v` 前缀.
-- SemVer 包含预发布后缀时设置 prerelease.
+- 版本是 SemVer 预发布 (主版本之后带 `-` 段) 时设置 prerelease, 判定方式见第 6 节.
 - 二进制/应用: 找不到预期产物或校验和时直接失败. release 不存在时使用 `gh release create`. release 已存在时使用 `gh release edit` 更新标题和正文, 再用 `gh release upload --clobber` 覆盖产物. 需要提前创建 release 时先设为 draft, 产物完整后再公开.
 - 库分发: 创建或更新 notes-only GitHub Release, 不要因为没有归档或 SHA256SUMS 而失败, 也不要上传空的 SHA256SUMS. release 不存在时 `gh release create` 不带资产; 已存在时只用 `gh release edit` 更新标题和正文.
 
 支持更新已有 release, 使失败后的重跑可以收敛到完整状态, 而不是因为 release 已存在再次失败.
 
-### 6. 验证
+### 6. 发布预发布 release
+
+预发布有两种形态, 不要混用. 两者都不改变正式发布的版本校验和 notes 规则.
+
+#### 版本预发布
+
+版本号带 SemVer 预发布后缀, 例如 `v1.2.0-rc.1`. 这类 tag 走第 5 节的正式发布链路, 只是在创建或更新 release 时加上 `--prerelease`, 不要为它另立 workflow, 也不要改产物命名规则.
+
+判定按版本结构来, 不要用 `*-*` 这种宽松匹配: tag 前缀或版本方案里本身带 `-` (例如 `release-1.2.3`) 时会误判. 例如:
+
+```shell
+if [[ "$VERSION" =~ ^[vV]?[0-9]+([.][0-9]+)*[-] ]]; then
+  prerelease_args+=(--prerelease)
+fi
+```
+
+版本方案不是数字开头的点分格式时, 按项目实际版本规则调整正则, 结论写进项目文档.
+
+#### 滚动预发布
+
+分支 push 时更新一个常驻的 prerelease, 让使用者不必等正式版本就能下载最新构建. 只在二进制/应用分发中启用; 库分发不要开启, 否则滚动产物会混进包生态. 形态与 tucao 项目一致:
+
+- 触发条件是分支 push, 且 `is_release` 不为 `true`. PR 不参与, 因为 PR 的 token 只读, 也不该改写公共 prerelease. 注意 `workflow_dispatch` 未填 tag 时 `github.ref` 也是 `refs/heads/...`, 会落进这个条件; 如果不想让手动运行覆盖滚动预发布, 条件里再加 `github.event_name != 'workflow_dispatch'`.
+- 所有分支共用一个固定 tag, 例如 `dev-latest`. 这个 tag 只在 release 首次创建时落在当时的提交上, 之后不再移动, 每轮只替换 release 的说明与资产. 这样本地 `git fetch` 不会遇到同名 tag 指向变化, 代价是 release 页面的 Commit 链接停在首次构建, 最新构建以说明里的提交为准.
+- 固定 tag 保持 lightweight, 且不要带项目的版本 tag 前缀 (例如 `v`). 版本解析按 `TAG_PREFIX` 过滤 tag, 带前缀会让滚动 tag 被当成版本号.
+- 所有分支共用同一个 concurrency group, `cancel-in-progress: false`, 让更新串行. 构建快慢不定, 先跑的 push 不一定先到这里, 因此发布前用 `commits/<sha>/branches-where-head` 确认该提交仍是分支 HEAD, 否则跳过, 避免较早的 push 覆盖较新的构建.
+- 创建用 `gh release create --target <commit> --prerelease --latest=false`, 已存在时用 `gh release edit --prerelease --latest=false`. 漏掉 `--latest=false` 会让滚动预发布抢走仓库的 latest 标记.
+- 资产名带构建版本 (非 tag commit 时含短 hash), 每轮都不同. 先 `gh release upload --clobber` 上传本轮资产, 再删除不在本轮列表里的旧资产, 上传失败时仍能下载到上一轮的完整产物.
+- 预发布说明写分支, 提交链接, 构建版本, 并明确 tag 固定在首次创建的提交. 说明同样不要手写折行.
+- 预发布 job 只下载构建 job 上传的 artifact 并做数量校验与校验和, 不重新构建, 也不恢复缓存. 它和 release job 一样是高权限 job.
+- 分支 push 的构建, 平台校验与 artifact 上传仍按第 3 节执行, 不要为滚动预发布另建一套构建.
+
+具体 YAML 见 [workflow-patterns.md](references/workflow-patterns.md#滚动预发布-release).
+
+### 7. 验证
 
 按分发类型核对应检查项. 库分发跳过产物, checksum 和运行时版本显示相关项.
 
 1. 使用 YAML parser 和项目已有的 action linter 检查 workflow.
-2. 确认 branch, PR 和未填写 tag 的手动触发不会创建 release. 二进制/应用会构建并上传 artifact; 库分发会跑测试或编译检查, 且没有为形式而上传的空 artifact.
+2. 确认 branch, PR 和未填写 tag 的手动触发不会创建正式 release. 二进制/应用会构建并上传 artifact (启用滚动预发布时另有一个常驻 prerelease 被更新); 库分发会跑测试或编译检查, 且没有为形式而上传的空 artifact.
 3. 模拟合法与非法 tag, 确认版本校验和 metadata 读取正确.
 4. 在干净环境运行正式检查命令. 二进制/应用还要跑平台校验和打包命令.
 5. 二进制/应用: 确认全部平台与架构组合在 branch, PR, tag 和手动触发上都有校验, 打包和 artifact 上传步骤, 且仅 tag 发布会创建 release; 桌面应用还要确认项目实际提供的每个形态都有各自的打包与校验步骤. 库分发: 确认测试矩阵覆盖项目现有需求, 且仅 tag 发布会创建 release.
@@ -367,15 +404,19 @@ Release workflow 必须在 checkout 后使用解析得到的 `tag_name` 精确 r
 8. 确认 checkout 后会精确 refetch 目标 tag object, lightweight tag, 空 annotation 和内容不一致都会失败.
 9. 检查可选 base tag 会被校验, generated notes 会用 `---` 分隔并追加在人工正文之后.
 10. 检查标题, prerelease 状态和权限范围. 二进制/应用还要检查产物命名, 包括 Actions artifact 名, 桌面应用确认安装版与便携版都带上对应的变体段; 库分发确认没有多余归档资产.
-11. 手动填写已有 tag 时确认所有 job 检出该 tag, 且 notes 和 generated notes 都使用该 tag.
-12. 检查 release 首次运行会创建, push 与手动重跑会更新正文. 二进制/应用还会覆盖现有产物.
-13. 仅二进制/应用: 在精确 tag, 非 tag commit 和脏 HEAD 三种状态下, 检查 CLI/TUI/GUI 的版本显示符合约定; 日常开发构建显示 `dev-build`, 且构建脚本不会因 `.git` 变化触发重编. 库分发确认包版本仍是 metadata 中的稳定版本, 没有被写入 git hash.
-14. 确认缓存机制选择顺序正确, 专用缓存与项目实际匹配, 没有重复缓存同一路径, 且 fallback 缓存 miss 时仍能完整构建.
-15. 不需要在项目当中编写发布工作流的文档和发布新版本的操作说明, agent 通过阅读此 skill 可以重新获取相关信息. 也不需要发布新版本的 just recipe, 需要 agent 手动实现.
-16. 语言模块给出的 `dist.py` 与 `archive.py` 要真跑一次: 至少覆盖一个 Unix 平台与一个 Windows 平台, 断言产物命名符合约定, 且二进制报出的版本号与注入值一致. 本机没有 Windows 时, 产物命名与归档格式可以拿 `archive.py` 单独验证 (设 `TARGET_PLATFORM=windows TARGET_ARCH=x86_64`), 真实的 PE 产物仍按 [pending-verification.md](references/pending-verification.md) 的替代路径处理.
-17. 在一个还没有任何 tag 的仓库里跑一遍 `build-version.py` 与 `just dist`: 有包版本的 `PROJECT_PACKAGE_VERSION` 时应当得到 `包版本-短hash`, Go 用 `0.0.0` 占位; 同时确认缺这个变量, tag 不匹配 `TAG_PREFIX` 和浅克隆三种情况都给出对应的原因, 而不是统一报"没有 tag".
-18. 确认 workflow 的 `解析构建版本` 步骤传了 `PROJECT_PACKAGE_VERSION`, `just dist` 侧由 `dist.py` 自己读包版本兜底, 并且 `build_version` 在任何触发方式下都有值, 首个 tag 之前的 branch 与 PR 运行不会失败.
-19. 确认所有要跑发布脚本的 job 都有 `astral-sh/setup-uv` 步骤 (job 之间不共享工具), 引用版本是存在且可解析的标签, 并且调用处按需要带了 `--no-project` (只有脚本要访问项目环境时才省略).
+11. 版本预发布: 用 `v1.2.0-rc.1` 这类 tag 走一遍, 确认 release 标记 prerelease, 而 `release-1.2.3` 这类带 `-` 但主版本后没有预发布段的 tag 不会被误标; 版本校验, notes 和产物规则与正式版本一致.
+12. 仅二进制/应用: 确认滚动预发布只在分支 push 更新, PR 与 tag push 不触发, 固定 tag 不带 `TAG_PREFIX` 前缀并在创建后不移动, 更新与创建都带 `--prerelease --latest=false`.
+13. 确认滚动预发布有独立的 concurrency group 和 freshness 检查: 旧提交的慢构建不会覆盖更新的构建, 手动重跑也不会与分支 push 并发改写同一个 release.
+14. 确认滚动预发布先上传本轮资产再删除旧资产, 且 release 上只保留本轮的一套产物和一份 `SHA256SUMS`, 资产名中的构建版本每轮不同.
+15. 手动填写已有 tag 时确认所有 job 检出该 tag, 且 notes 和 generated notes 都使用该 tag.
+16. 检查 release 首次运行会创建, push 与手动重跑会更新正文. 二进制/应用还会覆盖现有产物.
+17. 仅二进制/应用: 在精确 tag, 非 tag commit 和脏 HEAD 三种状态下, 检查 CLI/TUI/GUI 的版本显示符合约定; 日常开发构建显示 `dev-build`, 且构建脚本不会因 `.git` 变化触发重编. 库分发确认包版本仍是 metadata 中的稳定版本, 没有被写入 git hash.
+18. 确认缓存机制选择顺序正确, 专用缓存与项目实际匹配, 没有重复缓存同一路径, 且 fallback 缓存 miss 时仍能完整构建.
+19. 不需要在项目当中编写发布工作流的文档和发布新版本的操作说明, agent 通过阅读此 skill 可以重新获取相关信息. 也不需要发布新版本的 just recipe, 需要 agent 手动实现.
+20. 语言模块给出的 `dist.py` 与 `archive.py` 要真跑一次: 至少覆盖一个 Unix 平台与一个 Windows 平台, 断言产物命名符合约定, 且二进制报出的版本号与注入值一致. 本机没有 Windows 时, 产物命名与归档格式可以拿 `archive.py` 单独验证 (设 `TARGET_PLATFORM=windows TARGET_ARCH=x86_64`), 真实的 PE 产物仍按 [pending-verification.md](references/pending-verification.md) 的替代路径处理.
+21. 在一个还没有任何 tag 的仓库里跑一遍 `build-version.py` 与 `just dist`: 有包版本的 `PROJECT_PACKAGE_VERSION` 时应当得到 `包版本-短hash`, Go 用 `0.0.0` 占位; 同时确认缺这个变量, tag 不匹配 `TAG_PREFIX` 和浅克隆三种情况都给出对应的原因, 而不是统一报"没有 tag".
+22. 确认 workflow 的 `解析构建版本` 步骤传了 `PROJECT_PACKAGE_VERSION`, `just dist` 侧由 `dist.py` 自己读包版本兜底, 并且 `build_version` 在任何触发方式下都有值, 首个 tag 之前的 branch 与 PR 运行不会失败.
+23. 确认所有要跑发布脚本的 job 都有 `astral-sh/setup-uv` 步骤 (job 之间不共享工具), 引用版本是存在且可解析的标签, 并且调用处按需要带了 `--no-project` (只有脚本要访问项目环境时才省略).
 
 本地检查不能证明所有 GitHub hosted runner 均可用. 待验证事项, 无法本地实证时的替代路径, 环境漂移与发布序列的历史遗留统一记录在 [pending-verification.md](references/pending-verification.md), 本文件不再重复罗列.
 
@@ -394,5 +435,7 @@ Release workflow 必须在 checkout 后使用解析得到的 `tag_name` 精确 r
 - 项目确实需要自己的 PowerShell 脚本时 (安装器, 签名等), `param()` 必须是第一条语句, 前面只能有注释.
 - 多行正文通过文件传递, 不要写入普通单行环境变量.
 - 不要在高权限 release job 中构建或执行不可信代码.
+- 高权限的 release 和滚动预发布 job 只下载构建 job 的 artifact: 不构建, 不恢复或写入缓存, 也不执行项目代码.
+- 滚动预发布的固定 tag 保持 lightweight 且不带 `TAG_PREFIX` 前缀; 创建后不要移动它, 也不要为了滚动预发布改写或删除正式版本 tag.
 - 依赖和构建缓存只配置在低权限构建或测试 job, 不要在高权限 release job 中恢复或写入缓存.
 - 不要假设 `*-latest` 的 CPU 架构, 应根据官方 runner 文档显式选择.
