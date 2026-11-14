@@ -79,11 +79,12 @@ PROJECT_BUILD_VERSION=v1.2.3 cargo build --release --locked
 
 ```shell
 cargo build --release --locked
-cargo test --locked
+cargo test --release --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check        # 只报告不修改
 ```
 
+- 测试带 `--release`, 与 `dist.py` 的构建同属 release 档案, 才能共用 `target/release` 下的增量编译结果; 默认 dev 档案会另编一份.
 - 需要额外 target 时用 `rustup target add`, 或让 `dtolnay/rust-toolchain` 的 `targets` 输入安装.
 - 交叉编译的产物无法在 runner 上执行, 只能做文件格式检查.
 

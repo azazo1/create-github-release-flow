@@ -154,6 +154,8 @@ uv 由项目自行准备 (本机安装, 或 CI 里用 `astral-sh/setup-uv`); 托
 
 ### 3. 构建, 校验并打包
 
+测试与打包必须使用同一份构建档案 (profile), 否则增量构建缓存无法复用, 同一份代码会被编译两次: 测试跑发布档案, 例如 `cargo test --release` 与 `dotnet test -c Release`; 参与编译的版本注入 (`PROJECT_BUILD_VERSION`) 也要在测试步骤带同一个值.
+
 构建或测试 job 应配置依赖与构建缓存, 但缓存只用于加速, 不能作为发布正确性来源:
 
 - 优先使用该语言或工具链已验证的专用缓存 action, 例如 setup action 内置缓存或社区广泛使用的专用 cache action, 具体机制见语言模块.
