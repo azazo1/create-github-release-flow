@@ -41,7 +41,7 @@ workspace 里要按包判断: `cargo metadata` 列出全部包, 逐个确认谁�
 
 - workspace 里同一仓库有多个包时, 对每个面向用户的包各读一次, 全部与 tag 对齐.
 - 只有 tag 是唯一版本来源的项目 (例如 workspace 里的应用 crate 不发布) 才跳过这一步, 改为只校验 tag 格式与 notes 文件存在.
-- 库分发的包版本必须是稳定版本号, 不要把 `git describe` 或短 hash 写进 `Cargo.toml`.
+- crate 版本可包含 SemVer 预发布段. 不把 `git describe` 或短 hash 写入 `Cargo.toml`.
 - 仓库还没有版本 tag 时 (首个 tag 之前), 包版本要作为兜底版本号的基础: `dist.py` 内部的 `package_version_fallback()` 用 `cargo metadata` 读同一个包版本, CI 的 `解析构建版本` 步骤用上面给出的 shell 命令读同一份数据, 两边都得到 `0.4.2-<短 hash>` 这样的兜底版本号, 首个 tag 之前的 branch 与 PR 运行才不会因为缺少版本号而失败.
 
 ## 版本注入与运行时显示
@@ -86,7 +86,6 @@ cargo fmt --check        # 只报告不修改
 
 - 测试带 `--release`, 与 `dist.py` 的构建同属 release 档案, 才能共用 `target/release` 下的增量编译结果; 默认 dev 档案会另编一份.
 - 需要额外 target 时用 `rustup target add`, 或让 `dtolnay/rust-toolchain` 的 `targets` 输入安装.
-- 交叉编译的产物无法在 runner 上执行, 只能做文件格式检查.
 
 ## 平台目标与 runner
 
@@ -139,6 +138,5 @@ cargo fmt --check        # 只报告不修改
 - `build.rs` 无条件读 `.git` 会让 `target/` 每次 commit 都重编, 增量缓存形同虚设.
 - 忘记 `cargo:rerun-if-env-changed` 时, 版本号改了却不重编, 产物里还是旧版本.
 - 少了 `--locked` 时 CI 可能悄悄升级依赖, 与本地结果不一致.
-- `macos-15` 是 arm64, `macos-15-intel` 才是 x86_64; `macos-14` 已进入 deprecated.
 - musl 目标下的 OpenSSL 之类原生依赖需要 vendored 特性或额外 sysroot, 只加 target 往往构建失败.
-- 交叉编译产物不能执行, 冒烟检查要改成文件格式检查, 并在报告里说明该平台未真实运行.
+- 无法执行的交叉编译产物要按主文档第 3 节补充架构和版本检查, 并在报告里说明该平台未真实运行.

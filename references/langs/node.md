@@ -37,7 +37,7 @@
 ```
 
 - workspaces 或 monorepo 里对每个要发布的包各读一次 `package.json`, 全部与 tag 对齐.
-- 库分发的包版本必须是稳定 SemVer, 不要把 commit 短 hash 写进 `version`.
+- npm 包使用 SemVer, 可包含预发布段. 不把构建 hash 写入 `version`.
 - 不要为了统一版本号在构建脚本里改写 `package.json`; 版本由发布准备阶段的提交决定.
 - 仓库还没有版本 tag 时 (首个 tag 之前), 包版本要作为兜底版本号的基础: `dist.py` 内部的 `package_version_fallback()` 读 `package.json` 的 `version`, CI 的 `解析构建版本` 步骤用下面这条命令读同一份数据, 两边都得到 `0.4.2-<短 hash>` 这样的兜底版本号, 首个 tag 之前的 branch 与 PR 运行才不会因为缺少版本号而失败.
 
@@ -141,5 +141,4 @@ pnpm run test
 - 不固定 Node 版本时, 本地与 CI 行为会漂移; 原生扩展尤其明显.
 - `bin` 字段指向的文件需要可执行位与 shebang, 打包成单文件产物后不再依赖 `bin`.
 - ESM 与 CJS 混用时打包器会改变 `__dirname` 之类行为, 产物必须真跑一次冒烟检查.
-- `macos-latest` 现在是 macOS 26 arm64, `ubuntu-latest` 是 x64; 不要用 `*-latest` 推断架构.
 - 打包后的可执行文件体积较大, 不要把它同时塞进 npm 包与 GitHub Release, 二者选一.

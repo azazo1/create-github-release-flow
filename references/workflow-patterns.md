@@ -19,9 +19,7 @@
   - [滚动预发布 release](#滚动预发布-release)
   - [库分发的 notes-only release](#库分发的-notes-only-release)
 
-示例中的 action major version 和 runner 标签只是结构的一部分. 使用前复核当前稳定版本, runner 可用性和项目的 action pinning 策略. 示例统一使用 node24 runtime 的 action major, 因为 node20 runtime 的旧 major 会在 runner 移除 node20 后直接失败. 本次核对到的当前 major: checkout v7, upload-artifact v7, download-artifact v8, cache v6, setup-go v7, setup-node v7, setup-python v7, setup-dotnet v6, setup-uv v7. 这些 major 要求 runner 不低于 2.327.1, 自建 runner 需要先升级 runner 版本.
-
-> 注: `astral-sh/setup-uv` 的浮动 major 标签只到 `v7`, `v8` 及其之后没有浮动标签 (官方改用完整 SHA pinning). 要用更新版本时写完整版本号 (`@v10.2.0`) 或完整 commit SHA, 不要写 `@v8` 及以上不存在的引用. 发布脚本用 `uv run --no-project python` 调用, 所有需要跑脚本的 job 都要先安装 uv.
+使用前复核 action 引用, runner 可用性和仓库的版本固定策略. 不要假设每个 action 都有浮动主版本标签. 例如升级 `astral-sh/setup-uv@v7` 时, 优先使用已确认的完整版本号或 commit SHA.
 
 ## 触发与并发
 
@@ -50,11 +48,11 @@ concurrency:
   cancel-in-progress: false
 ```
 
-收窄 tag pattern 只能减少无效运行, 不能替代严格的版本校验. 手动触发是否发布由 `tag` 是否为空决定.
+`v*` 按版本前缀调整. 若使用宽泛的匹配规则, 在正向规则后加 `!dev-build-*` 和 `!dev-latest` 排除滚动 tag. 手动触发只看 `tag` 输入, 留空时即使所选 ref 为 tag 也只运行 CI.
 
 ## CI, tag 与手动条件
 
-先解析统一的 release context, 再让 branch, PR, tag 和手动触发都完成矩阵检查. 二进制/应用还要打包并上传 artifact. 只让 tag push 或带 tag input 的手动触发执行发布步骤:
+先解析统一的 release context, 再让 branch, PR, tag 和手动触发都完成矩阵检查. 二进制/应用还要打包并上传 artifact. 只让版本 tag push 或带 tag input 的手动触发执行版本发布步骤:
 
 ```yaml
 jobs:
@@ -93,6 +91,11 @@ jobs:
             source_ref="refs/tags/$DISPATCH_TAG"
           fi
 
+          if [[ "$tag_name" == dev-build-* || "$tag_name" == dev-latest ]]; then
+            echo "滚动 tag 不能用于版本发布" >&2
+            exit 1
+          fi
+
           echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
           echo "tag_name=$tag_name" >> "$GITHUB_OUTPUT"
           echo "source_ref=$source_ref" >> "$GITHUB_OUTPUT"
@@ -126,19 +129,19 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$IS_RELEASE" == "true" ]]; then
-            echo "build_version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
-            exit 0
+            build_version="$RELEASE_VERSION"
+          else
+            # 按语言模块读取包版本, Go 用 0.0.0.
+            package_version="$(PROJECT_PACKAGE_VERSION_COMMAND)"
+            build_version="$(PROJECT_PACKAGE_VERSION="$package_version" uv run --no-project python scripts/build-version.py)"
           fi
-
-          # 仓库还没有版本 tag 时 (首个 tag 之前) build-version.py 取不到基础版本号, 需要包版本兜底.
-          # 读取命令按语言模块给出的结构化 metadata 命令填写, 例如 package.json, Cargo.toml,
-          # pyproject.toml 或 csproj; Go 没有包版本可读, 按 go 模块写占位版本.
-          # 各语言 dist.py 内部读的是同一份数据, 这里保持两边一致即可.
-          package_version="$(PROJECT_PACKAGE_VERSION_COMMAND)"
-          echo "build_version=$(PROJECT_PACKAGE_VERSION="$package_version" uv run --no-project python scripts/build-version.py)" >> "$GITHUB_OUTPUT"
+          echo "build_version=${build_version:?构建版本为空}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
+    runs-on: ${{ matrix.runner }}
+    env:
+      PROJECT_BUILD_VERSION: v${{ needs.version.outputs.build_version }}
     strategy:
       fail-fast: false
       matrix:
@@ -156,9 +159,10 @@ jobs:
         with:
           enable-cache: false
 
+      - name: 测试
+        run: PROJECT_TEST_COMMAND
+
       - name: 构建
-        env:
-          PROJECT_BUILD_VERSION: v${{ needs.version.outputs.build_version }}
         run: PROJECT_BUILD_COMMAND
 
       - name: 打包构建产物
@@ -186,7 +190,10 @@ jobs:
           fetch-depth: 0
 ```
 
-没有 tag 时 `version` output 不存在, 但 `version` job 仍要成功完成: `build_version` 始终有值, 仓库一个版本 tag 都没有时由包版本加短 hash 兜底, 所以首个 tag 之前的 branch 与 PR 运行也能构建和上传 artifact. 只在 `is_release` 条件的步骤和 job 中消费 `version` output. 二进制/应用的打包和 artifact 上传不要再加 `is_release` 或 `workflow_dispatch` 条件, 非 release 产物用 `build_version` 命名, 平台相关产物的 Actions artifact 名也要带上这个版本号以及 platform 和 arch (桌面应用还要带上形态变体段), 平台无关的托管运行时产物 (如 .NET dll, Java jar) 按其自身规则命名, 不加 platform 和 arch. 库分发省略打包, artifact 上传和 SHA256SUMS 步骤, 矩阵按测试需求覆盖. Release job 也要用 `source_ref` 检出目标 tag, 不要依赖 workflow dispatch 所在 branch 的默认 checkout. 每个要跑发布脚本的 job 都要有单独的 `准备 uv` 步骤: job 之间不共享已安装的工具.
+- 将 `matrix.include` 展开为项目的 `runner`, `platform`, `arch` 组合, 补齐工具链准备和校验步骤. 打包命令已包含构建时合并这两步. 每个使用 uv 的 job 单独准备 uv.
+- 仅版本发布读取 `version`. 二进制/应用在所有触发下使用 `build_version` 命名并上传 artifact. 注入版本时将示例中的 `v` 换成项目的实际前缀.
+- 库按测试需求配置矩阵, 移除 `build_version` 输出与计算, 版本注入, 打包, artifact 上传, 校验和及滚动预发布.
+- `release` 检出目标版本 tag 后, 接入下文的说明校验和发布步骤. 二进制/应用另将 `prerelease` 作为同级 job, 直接复用 `build` 的 artifact.
 
 ## 依赖与构建缓存
 
@@ -220,8 +227,6 @@ jobs:
 | Windows | aarch64 | `windows-11-arm` | 同上 |
 | macOS | x86_64 | `macos-15-intel` | CLI 使用 `.tar.gz`, 桌面应用使用 `.dmg` |
 | macOS | aarch64 | `macos-15` | CLI 使用 `.tar.gz`, 桌面应用使用 `.dmg` |
-
-不要用 `*-latest` 推断架构: `ubuntu-latest` 是 x64, `macos-latest` 现在是 macOS 26 arm64, `macos-14` 已进入 deprecated.
 
 桌面应用默认只出安装版产物; 便携版产物只在该项目明确提供这一形态时才存在, 打包与安装布局的细节见 desktop-app-skill. 变体段与扩展名的完整规则见 SKILL.md 的产物命名小节.
 
@@ -436,6 +441,12 @@ Release job 按 `source_ref` 完整 checkout tags 后, 精确 refetch 远端 tag
 从空目录汇总归档, 并显式校验矩阵产物数量:
 
 ```yaml
+- name: 下载版本发布产物
+  uses: actions/download-artifact@v8
+  with:
+    path: release-artifacts
+    merge-multiple: true
+
 - name: 生成校验和
   shell: bash
   run: |
@@ -507,21 +518,24 @@ Release job 按 `source_ref` 完整 checkout tags 后, 精确 refetch 远端 tag
 
 ## 滚动预发布 release
 
-分支 push 时用一个固定 tag 的 prerelease 持续更新 "最新构建". 只在二进制/应用分发中启用, 库分发不要开启. 构建, 平台校验和 artifact 上传仍走前面的片段, 这里只列高权限的发布 job:
+仅二进制/应用启用. 每次成功的分支构建创建独立预发布, 全仓库保留最近两次. 构建, 平台校验和 artifact 上传仍走前面的片段, 这里只列高权限的发布 job.
 
 ```yaml
 prerelease:
-  name: 更新滚动预发布
+  name: 发布分支构建
   needs: [version, BUILD_AND_TEST_JOBS]
-  # tag push 走正式发布; PR 的 token 只读, 也不该改写公共 prerelease.
-  if: needs.version.outputs.is_release != 'true' && startsWith(github.ref, 'refs/heads/')
+  if: >-
+    github.event_name == 'push' && !github.event.deleted &&
+    startsWith(github.ref, 'refs/heads/') && needs.version.outputs.is_release == 'false'
   runs-on: ubuntu-latest
   permissions:
     contents: write
   env:
     # 这个 job 不检出代码, gh 推断不出仓库, 必须显式指定.
     GH_REPO: ${{ github.repository }}
-  # 所有分支共用同一个 release, 必须串行; 排队项只保留最后一个.
+    ROLLING_TAG: dev-build-${{ github.run_id }}-${{ github.run_attempt }}
+    ROLLING_MARKER: '<!-- rolling-prerelease -->'
+  # 各分支共用保留名额, 串行发布和清理.
   concurrency:
     group: rolling-prerelease
     cancel-in-progress: false
@@ -536,10 +550,10 @@ prerelease:
       run: |
         set -euo pipefail
         # 用 commit 查"以它为 HEAD 的分支", 免得把分支名拼进 url.
-        head_branches="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/branches-where-head" --jq '.[].name')"
+        head_branches="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT/branches-where-head" --paginate --jq '.[].name')"
 
         is_latest=false
-        if grep -Fxq "$BRANCH" <<< "$head_branches"; then
+        if grep -Fxq -- "$BRANCH" <<< "$head_branches"; then
           is_latest=true
         else
           echo "::notice::$BRANCH 的 HEAD 已不在 $COMMIT, 本次预发布让给更新的运行"
@@ -569,7 +583,7 @@ prerelease:
 
         sha256sum "${archives[@]}" > SHA256SUMS
 
-    - name: 更新预发布 Release
+    - name: 创建本次构建的预发布
       if: steps.freshness.outputs.is_latest == 'true'
       env:
         GH_TOKEN: ${{ github.token }}
@@ -580,9 +594,6 @@ prerelease:
       run: |
         set -euo pipefail
         shopt -s nullglob
-        # 不带 TAG_PREFIX 前缀, 且保持 lightweight: 版本解析按前缀过滤 tag,
-        # 带上前缀会让它被当成版本号. 这个 tag 只在首次创建时落位, 之后不再移动.
-        tag="dev-latest"
         assets=(
           prerelease-artifacts/PROJECT-*.tar.gz
           prerelease-artifacts/PROJECT-*.zip
@@ -597,62 +608,48 @@ prerelease:
         fi
 
         {
-          echo "分支 \`$BRANCH\` 最新一次 push 的滚动预发布, 产物会被后续 push 覆盖."
+          echo "$ROLLING_MARKER"
+          echo "分支 \`$BRANCH\` 的预发布构建, 仅保留最近两次构建."
           echo
           echo "- 提交: [\`${COMMIT:0:7}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${COMMIT})"
           echo "- 构建版本: \`v$BUILD_VERSION\`"
-          echo
-          echo "这个 release 的 tag 固定在首次创建时的提交, 页面上的 Commit 链接不代表本次构建,"
-          echo "最新的产物与提交以上面的内容为准."
         } > prerelease-notes.md
 
-        if gh release view "$tag" >/dev/null 2>&1; then
-          # release 已存在: 只更新说明与产物, tag 与 release 本身保持不动.
-          gh release edit "$tag" \
-            --title "PROJECT 最新构建 v$BUILD_VERSION" \
-            --notes-file prerelease-notes.md \
-            --prerelease \
-            --latest=false
-        else
-          # 首次创建: 清掉可能残留的旧 tag, 让 tag 落在本次提交上.
-          # tag 不存在时 API 返回 404, 先查一次, 免得把 404 与真正的失败混在一起.
-          if gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null 2>&1; then
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag"
-          fi
-          gh release create "$tag" \
-            --target "$COMMIT" \
-            --title "PROJECT 最新构建 v$BUILD_VERSION" \
-            --notes-file prerelease-notes.md \
-            --prerelease \
-            --latest=false
-        fi
+        # 随 create 传入资产, gh 先上传到草稿, 全部成功后再公开.
+        gh release create "$ROLLING_TAG" "${assets[@]}" \
+          --target "$COMMIT" \
+          --title "PROJECT 分支构建 v$BUILD_VERSION" \
+          --notes-file prerelease-notes.md \
+          --prerelease \
+          --latest=false
 
-        gh release upload "$tag" "${assets[@]}" --clobber
-
-        # 产物名带构建版本号, 每轮都不同, 不清理会越积越多;
-        # 先传新的再删旧的, 上传失败时仍能下载到上一轮的完整产物.
-        current_names=()
-        for asset_path in "${assets[@]}"; do
-          current_names+=("$(basename "$asset_path")")
-        done
-        while IFS= read -r asset; do
-          [[ -n "$asset" ]] || continue
-          keep=false
-          for name in "${current_names[@]}"; do
-            if [[ "$asset" == "$name" ]]; then
-              keep=true
-              break
-            fi
-          done
-          if [[ "$keep" == "false" ]]; then
-            gh release delete-asset "$tag" "$asset" --yes
-          fi
-        done < <(gh release view "$tag" --json assets --jq '.assets[].name')
+    - name: 保留本轮和上一轮滚动预发布
+      if: steps.freshness.outputs.is_latest == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # 先取完所有分页再删除, 避免列表变化导致漏项. 本轮尚不可见时推迟到下次清理.
+        old_tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+          jq -rs --arg marker "$ROLLING_MARKER" --arg current "$ROLLING_TAG" '
+            [.[][] | select(.prerelease == true and .draft == false and .published_at != null)
+              | select(.tag_name | test("^dev-build-[0-9]+-[0-9]+$"))
+              | select((.body // "") | startswith($marker))]
+            | select(any(.[]; .tag_name == $current))
+            | map(select(.tag_name != $current))
+            | sort_by(.published_at, .id) | reverse | .[1:][]
+            | select(.immutable != true) | .tag_name
+          ')"
+        while IFS= read -r tag; do
+          [[ -n "$tag" ]] || continue
+          gh release delete "$tag" --cleanup-tag --yes
+        done <<< "$old_tags"
 ```
 
 - `needs` 里列出全部构建与测试 job, 任何一个失败都不更新滚动预发布. 该 job 只下载 artifact, 不构建, 不恢复缓存.
-- 收窄 `if` 时去掉 `workflow_dispatch` 的支持会改变行为: 未填 tag 的手动触发, `github.ref` 也是 `refs/heads/...`, 默认同样会更新滚动预发布. 不希望手动运行覆盖时, 在条件里加 `github.event_name != 'workflow_dispatch'`.
-- 固定 tag 名不要与版本的 `TAG_PREFIX` 相同前缀, 也不要为了它删除或移动正式版本 tag. 首次创建前的旧 tag 清理只针对这个固定 tag.
+- `dev-build-*` 专供滚动预发布. 如有冲突, 同步调整 tag 名, 触发条件, 手动输入检查, 清理正则和 `build-version.py` 的排除规则. 不复用或自动删除旧 `dev-latest`, 迁移时检查指向它的下载链接.
+- 清理步骤依赖上一步成功. 不可变发布及其 tag 受保护, 开启该功能的仓库会保留更多历史构建.
 - 标题里的 `v` 前缀按项目版本样式调整. `BUILD_VERSION` 来自 `version` job, 非 tag commit 已包含短 hash.
 
 ## 库分发的 notes-only release

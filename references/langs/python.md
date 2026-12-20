@@ -26,7 +26,7 @@
   run: |
     set -euo pipefail
     package_version="$(
-      python3 -c 'import tomllib,sys; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])'
+      uv run --no-project --python 3.11 python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])'
     )"
     expected_tag="v$package_version"
 
@@ -39,7 +39,7 @@
 ```
 
 - 版本在 `dynamic` 里时, 改为读取构建产物 metadata: `python -c 'import importlib.metadata as m; print(m.version("PROJECT"))'`, 并确认它与 tag 对齐.
-- 库分发的版本必须是 PyPI 接受的稳定版本号, 不要用 `+<hash>` 本地版本段表达开发状态.
+- 按 PEP 440 判断预发布, 例如 `1.2.0rc1`. 若项目已有 `packaging`, 可在低权限版本校验步骤读取 `packaging.version.Version(version).is_prerelease` 并传给发布 job. 不要直接套用 SemVer 的连字符规则, 也不要把 `+<hash>` 写入 PyPI 版本.
 - 不要为了统一版本号在构建脚本里改写 `pyproject.toml`.
 - 仓库还没有版本 tag 时 (首个 tag 之前), 包版本要作为兜底版本号的基础: `dist.py` 内部的 `package_version_fallback()` 先读 `pyproject.toml` 的 `[project].version`, 再退回 `importlib.metadata`, CI 的 `解析构建版本` 步骤用上面给出的 shell 命令读同一份数据, 两边都得到 `0.4.2-<短 hash>` 这样的兜底版本号, 首个 tag 之前的 branch 与 PR 运行才不会因为缺少版本号而失败.
 - `dist.py` 的兜底读法用标准库 `tomllib`, 因此需要 Python 3.11 及以上; 项目固定在更早的小版本时, 把 `PACKAGE_NAME` 交给 `importlib.metadata` 分支即可.

@@ -2,7 +2,7 @@
 
 # 计算构建版本号, 复制到项目 scripts/build-version.py.
 # 需要同时复制 scripts/release_common.py.
-# 只改下面的 TAG_PREFIX, 不要改后面的 tag / dirty 算法.
+# 按项目设置 TAG_PREFIX. 改用其他滚动 tag 前缀时同步调整 ROLLING_TAGS.
 #
 # 输出 (stdout):
 #   uv run --no-project python scripts/build-version.py                        -> 1.2.3, 1.2.3-a1b2c3d
@@ -20,11 +20,15 @@ import argparse
 import os
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 
 import release_common as rc
 
 # 版本 tag 前缀, 与项目的 tag 惯例保持一致.
 TAG_PREFIX = "v"
+
+# 即使版本号没有前缀, 也要跳过滚动预发布和旧的固定 tag.
+ROLLING_TAGS = ("dev-build-*", "dev-latest")
 
 
 def git(*args):
@@ -53,14 +57,13 @@ def first_line(text):
 def select_version_tag(tags):
     """从多行 tag 里挑第一个版本 tag.
 
-    与 describe 的 --match 保持一致: 设了 TAG_PREFIX 时只接受带前缀的 tag,
-    免得同一个 tag 在 HEAD 上被当成版本号, 不在 HEAD 上却解析失败.
+    与 describe 的 --match 和 --exclude 保持一致, 排除滚动 tag 后匹配版本前缀.
     """
     if not tags:
         return None
     for line in tags.splitlines():
         line = line.strip()
-        if not line:
+        if not line or any(fnmatchcase(line, pattern) for pattern in ROLLING_TAGS):
             continue
         if not TAG_PREFIX or line.startswith(TAG_PREFIX):
             return line
@@ -81,16 +84,15 @@ def diagnose_missing_tag():
     和"本地没有 tag 对象 (浅克隆或没 fetch tags)"三种情况.
     """
     all_tags = git("tag", "--list")
-    matched_tags = git("tag", "--list", f"{TAG_PREFIX}*") if TAG_PREFIX else all_tags
     first_tag = first_line(all_tags)
-    first_matched = first_line(matched_tags)
+    first_matched = select_version_tag(all_tags)
 
     if not first_matched and git("rev-parse", "--is-shallow-repository") == "true":
         return "本地是浅克隆, 取不到远端 tag"
     if not first_tag:
         return "仓库里没有任何 tag"
     if not first_matched:
-        return f"本地 tag 没有一个匹配 TAG_PREFIX={TAG_PREFIX} (现有第一个 tag 是 {first_tag})"
+        return f"排除滚动预发布后没有匹配 TAG_PREFIX={TAG_PREFIX} 的版本 tag (现有第一个 tag 是 {first_tag})"
     return f"本地有版本 tag ({first_matched}), 但 describe 从 HEAD 取不到它"
 
 
@@ -118,9 +120,8 @@ def read_package_version():
 
 
 def describe_latest_tag():
-    if TAG_PREFIX:
-        return git("describe", "--tags", "--abbrev=0", "--match", f"{TAG_PREFIX}*", "HEAD")
-    return git("describe", "--tags", "--abbrev=0", "HEAD")
+    excludes = [f"--exclude={pattern}" for pattern in ROLLING_TAGS]
+    return git("describe", "--tags", "--abbrev=0", "--match", f"{TAG_PREFIX}*", *excludes, "HEAD")
 
 
 def compute_display_version():

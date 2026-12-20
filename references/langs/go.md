@@ -10,7 +10,7 @@
 | 库 | 只有可导入的包, 没有 `main` | notes-only release, 不打包二进制 |
 | 混合 | 同一仓库既有 `cmd/` 又有可导入包 | 按用户实际获取方式分别处理, 二进制部分仍出归档 |
 
-`go.mod` 里出现 `main` 包不代表用户会下载二进制; 判断以用户获取方式为准.
+即使源码包含 `package main`, 也要按用户实际获取方式判断分发形态.
 
 ## 版本来源与 tag 校验
 
@@ -18,7 +18,7 @@
 
 校验步骤只做两件事:
 
-- tag 必须以项目约定的前缀开头 (通常 `v`).
+- 校验完整版本 tag. 下例适用于带 `v` 前缀的三段式版本和预发布后缀, 其他格式按项目约定调整.
 - `docs/changelog/<version>.md` 存在且非空.
 
 仓库还没有版本 tag 时没有包版本可读, `build-version.py` 只能用占位版本: `dist.py` 顶部的 `PACKAGE_VERSION` 常量与 CI 的 `解析构建版本` 步骤都传 `0.0.0`, 得到 `0.0.0-<短 hash>` 这样的兜底版本号, 于是 branch 与 PR 运行不会因为缺版本号失败. 首个 tag 推送后正式版本由 tag 提供, 不要在项目里长期维护这份占位版本号.
@@ -34,8 +34,11 @@
   shell: bash
   run: |
     set -euo pipefail
-    if [[ "$TAG_NAME" != v* ]]; then
-      echo "发布 tag 必须以 v 开头: $TAG_NAME" >&2
+    number='(0|[1-9][0-9]*)'
+    identifier="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+    pattern="^v$number[.]$number[.]$number(-$identifier([.]$identifier)*)?$"
+    if [[ ! "$TAG_NAME" =~ $pattern ]]; then
+      echo "无效的版本 tag: $TAG_NAME" >&2
       exit 1
     fi
 
@@ -223,7 +226,7 @@ dist:
 ## 生态包发布
 
 - 库分发不需要上传任何包仓库: 消费者用 `go get <module>@vX.Y.Z`, GitHub Release 只出 notes.
-- 不要为 Go module 另打一份源码归档, 一个 `zip` 归档就够; `SHA256SUMS` 也只对二进制产物生成.
+- 不为 Go module 上传源码归档, `SHA256SUMS` 只对二进制产物生成.
 - 不要为了对齐版本号去改 `go.mod`: 它没有版本字段, 版本完全由 tag 表达.
 - 想让模块出现在 pkg.go.dev, 只需公开仓库加正式 tag; 发布产物不要把 `vendor/` 打进去.
 
@@ -234,7 +237,7 @@ goreleaser 可以承担 deb/rpm, Homebrew tap, scoop 这类分发产物, 但必�
 - 固定版本, 并用 `goreleaser/goreleaser-action` 下载预编译二进制; 不要用 `go install` 装它, 那会把工具自身的 Go 版本要求带进项目 (实测踩坑: 某个 goreleaser 版本要求 Go 1.25.1 而项目 `go.mod` 是 1.24).
 - 配置里关闭自动 changelog 生成, release notes 只用 `docs/changelog/VERSION.md`.
 - 归档来源要单一: 矩阵 job 出归档时, 就不要让 goreleaser 再出一份同名归档, 否则数量校验与 `SHA256SUMS` 会重复计数.
-- goreleaser 在低权限 job 里跑, 只有 release job 拿 `contents: write`.
+- goreleaser 在低权限构建 job 中运行. 仅 `release` 和 `prerelease` 有 `contents: write`.
 
 ## 已知坑
 
@@ -245,6 +248,5 @@ goreleaser 可以承担 deb/rpm, Homebrew tap, scoop 这类分发产物, 但必�
 - 交叉编译的产物在本机跑不起来, 别把宿主平台的 `--version` 结果当成全部产物的验证; 其余平台要么查文件头与架构, 要么干脆按原生矩阵构建.
 - 交叉编译多个目标时, 每个目标必须有自己的 staging 路径 (`dist/stage/<platform>-<arch>/`). 六个目标共用一个输出路径时, 后一个会覆盖前一个, 最后留下的那份往往是别的平台, 于是后续的 `--version` smoke test 直接报 `cannot execute binary file: Exec format error` (实测踩到: 最后一个目标是 macOS arm64, 在 Linux runner 上执行).
 - Windows 产物要带 `.exe` 后缀并打 `zip`, 命名仍用 `windows` 与 `x86_64` 这样的 token.
-- `macos-15` 是 arm64, `macos-15-intel` 才是 x86_64; `macos-latest` 现在是 macOS 26 arm64, `ubuntu-latest` 是 x64, 不要靠 `*-latest` 猜架构.
-- 构建期不要读取 `.git`: Go 的 `-buildvcs` 与自定义版本注入都会让构建结果随 commit 变化, 增量缓存跟着失效.
+- 日常开发构建不额外读取 `.git` 注入发布版本, 避免每次提交都使构建缓存失效.
 - Windows runner 上跑 `gofmt -l .` 之前必须让仓库统一 LF 行尾: Git for Windows 默认 `core.autocrlf=true`, 检出时会把文本文件转成 CRLF, 于是 gofmt 把所有 `.go` 文件都判为未格式化 (实测整个仓库全被列出). 在 `.gitattributes` 里声明 `* text=auto eol=lf` 即可解决, 不要用"Windows 上跳过格式检查"来回避.
